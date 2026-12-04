@@ -5,6 +5,9 @@ services:
     container_name: msc-animet-nightly
     build:
       context: .
+      # CA certificates the build trusts when fetching WMS capabilities
+      additional_contexts:
+        certs: ${CA_CERTS_DIR:-/usr/local/share/ca-certificates}
       args:
         ANIMET_NIGHTLY: 'True'
         GEOMET_CLIMATE_NIGHTLY_URL: "${GEOMET_CLIMATE_NIGHTLY_URL}"
