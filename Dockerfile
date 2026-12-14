@@ -8,11 +8,10 @@ COPY . .
 # build stage
 FROM develop-stage AS build-stage
 WORKDIR /app/scripts
-## cert must be copied over to app repo first
-ARG CERT_FILE=ICM_Root.crt
-COPY $CERT_FILE /usr/local/share/ca-certificates/
-RUN ln -sf /usr/local/share/ca-certificates/ICM_Root.crt /etc/ssl/certs/ICM_Root.pem && \
-    update-ca-certificates
+## trust the CA certificates of the host building the image
+## (the "certs" build context is set in docker-compose.yml)
+COPY --from=certs . /usr/local/share/ca-certificates/
+RUN update-ca-certificates
 ## ENV variables from host server
 ARG ANIMET_NIGHTLY GEOMET_CLIMATE_NIGHTLY_URL GEOMET_WEATHER_NIGHTLY_URL GEOMET_CLIMATE_DEV_URL GEOMET_CLIMATE_STAGE_URL GEOMET_WEATHER_DEV_URL GEOMET_WEATHER_STAGE_URL GEOMET_MAPPROXY_NIGHTLY_URL VITE_SIMPLIFIED_BOUNDARIES VITE_PLACE_NAMES
 ENV ANIMET_NIGHTLY=${ANIMET_NIGHTLY} \
