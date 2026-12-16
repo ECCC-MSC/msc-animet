@@ -17,18 +17,34 @@
           <span>{{ $t('MapCustomizations') }}</span>
         </v-tooltip>
       </template>
-      <v-container @click.stop class="menu-container bg-surface">
-        <projection-handler />
-        <v-switch
-          v-model="graticules"
-          :label="$t('ShowGraticules')"
-          color="primary"
-          density="compact"
-          hide-details
-          class="mt-0 grat"
-        ></v-switch>
-        <map-previews></map-previews>
-      </v-container>
+      <div @click.stop class="menu-container bg-surface">
+        <v-toolbar density="compact" class="menu-toolbar">
+          <v-toolbar-title class="menu-title">
+            {{ $t('MapCustomizations') }}
+          </v-toolbar-title>
+          <v-btn
+            icon="mdi-close"
+            size="small"
+            :aria-label="$t('Close')"
+            @click="closeFromButton"
+          ></v-btn>
+        </v-toolbar>
+        <div class="menu-body">
+          <section class="menu-section">
+            <div class="menu-section-title">{{ $t('Projection') }}</div>
+            <projection-handler />
+            <v-switch
+              v-model="graticules"
+              :label="$t('ShowGraticules')"
+              color="primary"
+              density="compact"
+              hide-details
+              class="grat"
+            ></v-switch>
+          </section>
+          <map-previews></map-previews>
+        </div>
+      </div>
     </v-menu>
   </div>
 </template>
@@ -43,6 +59,9 @@ export default {
     window.removeEventListener('keydown', this.closeMenu)
   },
   methods: {
+    closeFromButton() {
+      if (this.menuOpen) this.toggleMenu = false
+    },
     closeMenu(event) {
       if (event.key === 'Escape' && this.menuOpen) {
         this.menuOpen = false
@@ -85,6 +104,15 @@ export default {
 </script>
 
 <style>
+/* Shared by the customization menu sections (MapPreviews, MapDetails). */
+.menu-section-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  margin-bottom: 6px;
+}
 .customize-menu:not(.v-overlay--active) {
   pointer-events: none;
   visibility: hidden;
@@ -118,13 +146,28 @@ export default {
     visibility 0.3s ease;
 }
 .grat {
-  padding-left: 6px;
+  margin-top: 4px;
 }
 .menu-container {
-  padding: 12px;
-  padding-right: 4px;
-  padding-bottom: 4px;
-  border-radius: 4px;
+  width: 340px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.menu-toolbar :deep(.v-toolbar__content) {
+  padding-left: 4px;
+}
+.menu-title {
+  font-size: 1rem;
+}
+.menu-body {
+  max-height: calc(100vh - 34px - 1em * 2 - 64px);
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+}
+@media (max-width: 959px) {
+  .menu-body {
+    max-height: calc(100vh - 34px - 1em * 2 - 42px - 64px);
+  }
 }
 #expandableCustomControl {
   max-width: 60px;

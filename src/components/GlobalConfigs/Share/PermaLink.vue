@@ -64,6 +64,7 @@ import {
 } from '@/utils/legendScale'
 import { useRouter, useRoute } from 'vue-router'
 import OLImage from 'ol/layer/Image'
+import { encodeMapDetails, geometTilesAvailable } from '@/utils/geometTiles.js'
 
 export default {
   inject: ['store'],
@@ -280,6 +281,15 @@ export default {
           } else {
             permalinktemp += '&basemap=0'
           }
+        }
+
+        // Always written for the MSC GeoMet Tiles basemap: a Simplified
+        // permalink without it predates map details (see Home.vue).
+        if (
+          geometTilesAvailable(this.currentCRS) &&
+          this.activeBasemap.startsWith('Simplified')
+        ) {
+          permalinktemp += `&details=${encodeMapDetails(this.store.getMapDetails)}`
         }
 
         if (this.activeOverlays.length !== 0) {

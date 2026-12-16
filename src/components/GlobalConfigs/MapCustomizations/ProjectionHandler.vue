@@ -2,9 +2,10 @@
   <v-select
     class="proj-select"
     hide-details
-    variant="underlined"
+    density="compact"
+    variant="outlined"
     v-model="currentCRS"
-    :label="$t('SelectCRS')"
+    :aria-label="$t('SelectCRS')"
     :items="Object.keys(crsList)"
     :disabled="isAnimating"
     @update:modelValue="changeProjectionHandler($event)"
@@ -119,6 +120,16 @@ export default {
 
 <style scoped>
 .proj-select {
-  width: 300px;
+  width: 100%;
+}
+.proj-select :deep(.v-select__selection) {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 0.875rem;
+}
+.proj-select :deep(.v-select__selection .v-chip) {
+  flex-shrink: 0;
+  margin-right: 6px;
 }
 </style>

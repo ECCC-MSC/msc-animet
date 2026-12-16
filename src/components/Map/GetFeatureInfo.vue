@@ -112,6 +112,8 @@ import { useI18n } from 'vue-i18n'
 
 import { transform } from 'ol/proj.js'
 
+import { isMaskedOut } from '@/utils/provinceMask.js'
+
 export default {
   inject: ['store'],
   data() {
@@ -413,8 +415,10 @@ export default {
           const { event: evt, overlay } = eventGFI
           let itemsGFI = []
           let urls = {}
+          // Clipped to a province: no data is shown outside it.
+          const maskedOut = isMaskedOut(this.store, evt.coordinate)
           this.$mapLayers.arr.toReversed().forEach((layer) => {
-            if (layer.get('visible')) {
+            if (layer.get('visible') && !maskedOut) {
               const source = layer.getSource()
               if (source && typeof source.getFeatureInfoUrl === 'function') {
                 let count = layer.get('layerGfiFeatureCount')

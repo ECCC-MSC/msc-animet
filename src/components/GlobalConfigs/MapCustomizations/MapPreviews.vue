@@ -1,52 +1,62 @@
 <template>
-  <div class="map-previews-grid">
-    <template v-for="(params, source) in sources" :key="source">
-      <div v-if="params.displayCondition" class="source-group">
-        <h3 v-if="params.title">{{ $t(source) }}</h3>
-        <span class="text-subtitle-2 font-weight-bold" v-if="params.subtitle">{{
-          $t(params.subtitle)
-        }}</span>
+  <div class="map-previews">
+    <template v-for="section in sections" :key="section.title">
+      <v-divider class="my-3"></v-divider>
+      <section class="menu-section">
+        <div class="menu-section-title">{{ $t(section.title) }}</div>
         <div
-          class="color-options"
-          :class="{
-            'four-items': Object.keys(sources[source].colors).length === 4,
-          }"
+          v-for="source in section.sources"
+          :key="source"
+          class="source-group"
         >
+          <div v-if="section.sources.length > 1" class="source-label">
+            {{ $t(source) }}
+          </div>
           <div
-            v-for="(colorValue, colorName) in params.colors"
-            :key="`${source}-${colorName}`"
-            class="map-preview-container"
+            class="tile-grid"
+            :class="{ swatches: sources[source].type === 'background' }"
           >
             <template
-              v-if="Array.isArray(colorValue) || colorValue.displayCondition"
+              v-for="(colorValue, colorName) in sources[source].colors"
+              :key="`${source}-${colorName}`"
             >
               <div
-                v-if="source !== 'Others'"
-                :ref="`${source}-${colorName}`"
-                class="map-preview"
+                v-if="Array.isArray(colorValue) || colorValue.displayCondition"
+                class="tile"
                 :class="{
-                  selected: isSelected(source, colorName, params.type),
+                  selected: isSelected(source, colorName, sources[source].type),
                 }"
-              ></div>
-              <div
-                v-else
-                class="map-preview"
-                :class="{
-                  selected: isSelected(source, colorName, params.type),
-                }"
-                @click="handleOthersSelection(colorName)"
+                :title="$t(colorName)"
               >
-                <img
-                  :src="getPreviewImage()"
-                  :alt="$t(colorName)"
-                  class="map-preview-image"
-                />
+                <div class="tile-frame">
+                  <div
+                    v-if="source !== 'Others'"
+                    :ref="`${source}-${colorName}`"
+                    class="tile-map"
+                  ></div>
+                  <img
+                    v-else
+                    :src="getPreviewImage()"
+                    :alt="$t(colorName)"
+                    class="tile-map tile-image"
+                    @click="handleOthersSelection(colorName)"
+                  />
+                  <v-icon
+                    v-if="isSelected(source, colorName, sources[source].type)"
+                    class="tile-check"
+                    color="primary"
+                    size="18"
+                  >
+                    mdi-check-circle
+                  </v-icon>
+                </div>
+                <span class="tile-label">{{ $t(colorName) }}</span>
               </div>
-              <span>{{ $t(colorName) }}</span>
             </template>
           </div>
+          <map-details v-if="source === 'Simplified' && showMapDetails" />
         </div>
-      </div>
+      </section>
     </template>
   </div>
 </template>
@@ -58,12 +68,34 @@ import { get as getProjection, getTransform } from 'ol/proj.js'
 import { Circle, Fill, Stroke, Style, Text } from 'ol/style'
 import Map from 'ol/Map'
 import MVT from 'ol/format/MVT.js'
-import OSM from 'ol/source/OSM'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
-import TileLayer from 'ol/layer/Tile'
 import VectorTileLayer from 'ol/layer/VectorTile.js'
 import VectorTileSource from 'ol/source/VectorTile.js'
 import View from 'ol/View'
+
+import {
+  createGeometBoundaryLayers,
+  createGeometLayers,
+  geometTilesAvailable,
+  refreshGeometLayers,
+} from '@/utils/geometTiles.js'
+import {
+  attachFocusClip,
+  canadaFilter,
+  FOCUS_CLIPPED_ROLES,
+} from '@/utils/provinceMask.js'
+import {
+  OSM_VARIANTS,
+  osmLayer,
+  osmVariantName,
+  showOsmVariant,
+} from '@/utils/versatiles.js'
+import { createPlacesLayer } from '@/utils/versatilesLabels.js'
+import { overlayTheme } from '@/utils/overlayTheme.js'
+
+// Last zoom of the Natural Earth tilesets (VITE_SIMPLIFIED_BOUNDARIES); must
+// match MAXZOOM in their build script. Closer views overzoom its tiles.
+const WORLD_MAX_ZOOM = 8
 
 export default {
   inject: ['store'],
@@ -71,7 +103,6 @@ export default {
     return {
       backgroundColor: null,
       basemapSelection: null,
-      darkOSMCallback: null,
       defaultZoomLevels: {
         'EPSG:3857': 0.2,
         'EPSG:3978': 3.3,
@@ -82,6 +113,7 @@ export default {
       isUserInitiated: false,
       maps: {},
       overlay: null,
+      previewWaterRGB: null,
       selections: {
         base: null,
         background: null,
@@ -94,11 +126,10 @@ export default {
           displayCondition: true,
           title: true,
           type: 'base',
-          colors: {
-            Base: [null, null, null],
-            Grey: [255, 255, 255],
-            Dark: [0, 0, 0],
-          },
+          // VersaTiles styles and satellite imagery (see versatiles.js).
+          colors: Object.fromEntries(
+            Object.entries(OSM_VARIANTS).map(([name, v]) => [name, v.rgb]),
+          ),
         },
         Simplified: {
           callback: this.simplifiedInit,
@@ -150,7 +181,7 @@ export default {
           title: false,
           type: 'background',
           colors: {
-            Water: [170, 211, 223],
+            Water: [200, 218, 232],
             White: [255, 255, 255],
             Grey: [158, 158, 158],
             Dark: [0, 0, 0],
@@ -169,36 +200,43 @@ export default {
         },
         Overlay: {
           callback: this.simplifiedInit,
-          displayCondition:
-            import.meta.env.VITE_SIMPLIFIED_BOUNDARIES ||
-            import.meta.env.VITE_PLACE_NAMES,
+          displayCondition: true,
           title: true,
           type: 'overlays',
           colors: {
+            // Halo, then line, by overlay theme (see overlayTheme.js): a
+            // black line over light basemaps, a white one over dark ones.
             Boundaries: {
-              style: [
-                new Style({
-                  stroke: new Stroke({
-                    color: 'white',
-                    width: 1.6,
+              style: {
+                light: [
+                  new Style({
+                    stroke: new Stroke({ color: 'white', width: 1.6 }),
+                    fill: new Fill({ color: 'rgba(255,255,255,0)' }),
                   }),
-                  fill: new Fill({
-                    color: 'rgba(255,255,255,0)',
+                  new Style({
+                    stroke: new Stroke({ color: 'black', width: 1.2 }),
                   }),
-                }),
-                new Style({
-                  stroke: new Stroke({
-                    color: 'black',
-                    width: 1.2,
+                ],
+                dark: [
+                  new Style({
+                    stroke: new Stroke({
+                      color: 'rgba(0,0,0,0.85)',
+                      width: 1.6,
+                    }),
+                    fill: new Fill({ color: 'rgba(0,0,0,0)' }),
                   }),
-                }),
-              ],
+                  new Style({
+                    stroke: new Stroke({ color: 'white', width: 1.2 }),
+                  }),
+                ],
+              },
               displayCondition: import.meta.env.VITE_SIMPLIFIED_BOUNDARIES,
               zIndex: 999,
             },
+            // VersaTiles labels (see versatilesLabels.js).
             Places: {
-              style: this.createPlacenameStyle(),
-              displayCondition: import.meta.env.VITE_PLACE_NAMES,
+              style: null,
+              displayCondition: true,
               zIndex: 1000,
             },
           },
@@ -206,9 +244,6 @@ export default {
       },
       tilegrids: {
         'EPSG:3857': this.buildTilegrid([
-          -20037508.34, -20048966.1, 20037508.34, 20048966.1,
-        ]),
-        'EPSG:3857-Boundaries': this.buildTilegrid([
           -20037508.34, -20037508.34, 20037508.34, 20037508.34,
         ]),
         'EPSG:3978': this.buildTilegrid([
@@ -217,6 +252,7 @@ export default {
         'EPSG:3995': this.buildTilegrid([
           -3299207.53, -3333134.03, 3299207.53, 3333134.03,
         ]),
+        'EPSG:4326': this.buildTilegrid([-180, -90, 180, 90], 512),
       },
       vectorRefs: [],
     }
@@ -261,8 +297,84 @@ export default {
     rgb() {
       return this.store.getRGB
     },
+    mapDetails() {
+      return this.store.getMapDetails
+    },
+    // Light or dark Places and Boundaries overlays (see overlayTheme.js).
+    overlaysTheme() {
+      return overlayTheme(this.store.getBasemap, this.rgb)
+    },
+    // "Outside Canada: Hidden" on the GeoMet Tiles basemap: the Places and
+    // Boundaries overlays leave out what is outside Canada too.
+    hiddenOutsideCanada() {
+      return (
+        this.mapDetails.outside === 'hide' &&
+        String(this.store.getBasemap).startsWith('Simplified')
+      )
+    },
+    // What the overlays shown outside Canada depend on (canadaFilter).
+    overlaysFilterState() {
+      return [
+        this.mapDetails.outside,
+        this.store.getBasemap,
+        this.currentCRS,
+      ].join('|')
+    },
+    // Menu sections, in display order, with the sources that are available.
+    sections() {
+      return [
+        { title: 'Basemap', sources: ['OSM', 'Simplified', 'Others'] },
+        { title: 'NoBasemap', sources: ['NoBasemap'] },
+        { title: 'Overlay', sources: ['Overlay'] },
+      ]
+        .map((section) => ({
+          ...section,
+          sources: section.sources.filter(
+            (source) => this.sources[source].displayCondition,
+          ),
+        }))
+        .filter((section) => section.sources.length > 0)
+    },
+    showMapDetails() {
+      return (
+        geometTilesAvailable(this.currentCRS) &&
+        this.activeBasemap.startsWith('Simplified')
+      )
+    },
   },
   watch: {
+    // Places labels follow the interface language.
+    '$i18n.locale'() {
+      this.redrawOverlays((l) => l.get('placesLayer'))
+    },
+    overlaysFilterState() {
+      this.redrawOverlays(
+        (l) =>
+          l.get('placesLayer') || l.get('layerName') === 'Overlay-Boundaries',
+      )
+    },
+    overlaysTheme() {
+      this.redrawOverlays(
+        (l) =>
+          l.get('placesLayer') || l.get('layerName') === 'Overlay-Boundaries',
+      )
+    },
+    rgb() {
+      if (Object.keys(this.$mapCanvas.mapObj).length !== 0) {
+        refreshGeometLayers(this.$mapCanvas.mapObj)
+      }
+    },
+    mapDetails: {
+      deep: true,
+      handler(options) {
+        if (Object.keys(this.$mapCanvas.mapObj).length !== 0) {
+          refreshGeometLayers(this.$mapCanvas.mapObj, options)
+        }
+        Object.values(this.maps).forEach((map) =>
+          refreshGeometLayers(map, options),
+        )
+      },
+    },
     currentCRS() {
       this.sources.Others.displayCondition = [
         'EPSG:3857',
@@ -326,15 +438,18 @@ export default {
           if (!newSel.background && !newSel.base) {
             return
           }
-          backgroundColor = newSel.base.split('-')[1]
+          // Base, Satellite and Others have no matching background colour.
           backgroundColor =
-            backgroundColor === 'Base' || newSel.base.split('-')[0] === 'Others'
-              ? this.sources.NoBasemap.colors['Water']
-              : this.sources.NoBasemap.colors[backgroundColor]
+            this.sources.NoBasemap.colors[newSel.base.split('-')[1]]
+          if (!backgroundColor || newSel.base.split('-')[0] === 'Others') {
+            backgroundColor = this.sources.NoBasemap.colors['Water']
+          }
         }
         this.vectorRefs.forEach((targetRef) => {
           targetRef.style.backgroundColor = `rgb(${backgroundColor[0]},${backgroundColor[1]},${backgroundColor[2]})`
         })
+        this.previewWaterRGB = backgroundColor
+        Object.values(this.maps).forEach((map) => refreshGeometLayers(map))
 
         if (this.isUserInitiated) {
           this.saveUserBasemapPreference(newSel, backgroundColor)
@@ -424,11 +539,10 @@ export default {
     },
   },
   methods: {
-    buildTilegrid(extent) {
+    buildTilegrid(extent, tileSize = 256) {
       const maxDimension = extent[2] - extent[0]
-      const tileSize = 256
       const resolutions = Array.from(
-        { length: 15 },
+        { length: WORLD_MAX_ZOOM + 1 },
         (_, i) => maxDimension / tileSize / Math.pow(2, i),
       )
       const origin = [extent[0], extent[3]]
@@ -440,382 +554,18 @@ export default {
         tileSize: [tileSize, tileSize],
       })
     },
+    // OSM basemap option: flag false is Base, true the option matching
+    // the colour code in store.rgb (see OSM_VARIANTS).
     coloredBasemapHandler(flag) {
-      if (!this.$mapCanvas.mapObj.getLayers().getArray()[0].get('visible')) {
+      const map = this.$mapCanvas.mapObj
+      if (!map.getLayers().item(0).get('visible')) {
         this.whiteBasemapHandler(true)
       }
       this.isMapColored = flag
-      if (this.darkOSMCallback === null) {
-        this.darkOSMCallback = (evt) => {
-          this.createColoredBasemapCallback(this.rgb, evt)
-        }
-        this.$mapCanvas.mapObj
-          .getLayers()
-          .getArray()[0]
-          .on('postrender', this.darkOSMCallback)
-        this.$mapCanvas.mapObj.updateSize()
-      }
-      if (flag === true) {
-        this.$mapCanvas.mapObj
-          .getLayers()
-          .getArray()[0]
-          .on('postrender', this.darkOSMCallback)
-        this.$mapCanvas.mapObj.updateSize()
-      } else if (flag === false) {
-        this.$mapCanvas.mapObj
-          .getLayers()
-          .getArray()[0]
-          .un('postrender', this.darkOSMCallback)
-        this.$mapCanvas.mapObj.updateSize()
-      }
-      this.$mapCanvas.mapObj.renderSync()
+      showOsmVariant(map, flag ? osmVariantName(this.rgb) : 'Base')
 
       this.store.setRGB(this.isMapColored ? this.rgb : [])
       this.emitter.emit('updatePermalink')
-    },
-    createColoredBasemapCallback(rgb, evt) {
-      evt.context.globalCompositeOperation = 'color'
-      evt.context.fillStyle = 'rgb(0,0,0)'
-      evt.context.fillRect(
-        0,
-        0,
-        evt.context.canvas.width,
-        evt.context.canvas.height,
-      )
-      evt.context.globalCompositeOperation = 'overlay'
-      evt.context.fillStyle = 'rgb(0,0,0)'
-      evt.context.fillRect(
-        0,
-        0,
-        evt.context.canvas.width,
-        evt.context.canvas.height,
-      )
-      evt.context.globalCompositeOperation = 'difference'
-      evt.context.fillStyle =
-        'rgba(' +
-        [255 - rgb[0], 255 - rgb[1], 255 - rgb[2], 1.0].toString() +
-        ')'
-      evt.context.fillRect(
-        0,
-        0,
-        evt.context.canvas.width,
-        evt.context.canvas.height,
-      )
-      evt.context.globalCompositeOperation = 'source-over'
-    },
-    createPlacenameStyle() {
-      const styleConfig = {
-        0: {
-          textSize: 16,
-          fontWeight: 'bold',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.9)',
-          haloWidth: 3,
-          offsetY: -15,
-          minZoom: 1,
-          dotRadius: 6,
-          dotColor: 'rgba(0, 0, 0, 0.8)',
-          dotStrokeWidth: 2,
-          dotStrokeColor: 'white',
-        },
-        1: {
-          textSize: 14,
-          fontWeight: 'bold',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.9)',
-          haloWidth: 2.5,
-          offsetY: -12,
-          minZoom: 3,
-          dotRadius: 5,
-          dotColor: 'rgba(0, 0, 0, 0.9)',
-          dotStrokeWidth: 1.5,
-          dotStrokeColor: 'white',
-        },
-        2: {
-          textSize: 13,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.9)',
-          haloWidth: 2,
-          offsetY: -10,
-          minZoom: 5,
-          dotRadius: 4,
-          dotColor: 'rgba(0, 0, 0, 0.6)',
-          dotStrokeWidth: 1.5,
-          dotStrokeColor: 'white',
-        },
-        3: {
-          textSize: 12,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.85)',
-          haloWidth: 1.5,
-          offsetY: -8,
-          minZoom: 7,
-          dotRadius: 3,
-          dotColor: 'rgba(0, 0, 0, 0.5)',
-          dotStrokeWidth: 1,
-          dotStrokeColor: 'white',
-        },
-        4: {
-          textSize: 11.5,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.85)',
-          haloWidth: 1,
-          offsetY: -6,
-          minZoom: 9,
-          dotRadius: 2,
-          dotColor: 'rgba(0, 0, 0, 0.4)',
-          dotStrokeWidth: 1,
-          dotStrokeColor: 'white',
-        },
-        5: {
-          textSize: 11,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.75)',
-          haloWidth: 1,
-          offsetY: -5,
-          minZoom: 10,
-          dotRadius: 1.5,
-          dotColor: 'rgba(0, 0, 0, 0.35)',
-          dotStrokeWidth: 0.5,
-          dotStrokeColor: 'white',
-        },
-        6: {
-          textSize: 10.5,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.7)',
-          haloWidth: 1,
-          offsetY: -4.5,
-          minZoom: 11,
-          dotRadius: 1.25,
-          dotColor: 'rgba(0, 0, 0, 0.3)',
-          dotStrokeWidth: 0.5,
-          dotStrokeColor: 'white',
-        },
-        7: {
-          textSize: 10,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.65)',
-          haloWidth: 1,
-          offsetY: -4,
-          minZoom: 12,
-          dotRadius: 1,
-          dotColor: 'rgba(0, 0, 0, 0.25)',
-          dotStrokeWidth: 0.5,
-          dotStrokeColor: 'white',
-        },
-        8: {
-          textSize: 9.5,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.6)',
-          haloWidth: 1,
-          offsetY: -3.5,
-          minZoom: 13,
-          dotRadius: 0.75,
-          dotColor: 'rgba(0, 0, 0, 0.2)',
-          dotStrokeWidth: 0.5,
-          dotStrokeColor: 'white',
-        },
-        9: {
-          textSize: 9.5,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.6)',
-          haloWidth: 1,
-          offsetY: -3.5,
-          minZoom: 14,
-          dotRadius: 0.75,
-          dotColor: 'rgba(0, 0, 0, 0.2)',
-          dotStrokeWidth: 0.5,
-          dotStrokeColor: 'white',
-        },
-        10: {
-          textSize: 9.5,
-          fontWeight: 'normal',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.6)',
-          haloWidth: 1,
-          offsetY: -3.5,
-          minZoom: 15,
-          dotRadius: 0.75,
-          dotColor: 'rgba(0, 0, 0, 0.2)',
-          dotStrokeWidth: 0.5,
-          dotStrokeColor: 'white',
-        },
-      }
-      const this_ = this
-      return function (feature, resolution) {
-        const properties = feature.getProperties()
-        const name = properties.NAME
-        let minZoom = properties.MIN_ZOOM
-        let scalerank = properties.SCALERANK
-
-        const majorCanadianCities = [
-          'Montréal',
-          'Calgary',
-          'Winnipeg',
-          'Halifax',
-          'Regina',
-        ]
-        if (majorCanadianCities.includes(name)) {
-          scalerank = 1
-          minZoom = 1
-        }
-
-        const config = styleConfig[scalerank]
-
-        // Calculate current zoom level from resolution
-        // Needs to be double checked against the map's zoom level or it won't work on 4326
-        const zoom_resolution =
-          Math.log2(156543.03390625) - Math.log2(resolution)
-        const zoom = this_.$mapCanvas.mapObj.getView().getZoom()
-
-        if (zoom_resolution < minZoom || zoom < minZoom) {
-          return null
-        }
-
-        const textSizeAdjusted =
-          config.textSize + Math.max(0, (zoom - config.minZoom) / 2)
-        const dotRadiusAdjusted =
-          config.dotRadius + Math.max(0, (zoom - config.minZoom) / 4)
-
-        const dotStyle = new Style({
-          image: new Circle({
-            radius: dotRadiusAdjusted,
-            fill: new Fill({
-              color: config.dotColor,
-            }),
-            stroke: new Stroke({
-              color: config.dotStrokeColor,
-              width: config.dotStrokeWidth,
-            }),
-          }),
-        })
-
-        const textStyle = new Style({
-          text: new Text({
-            text: name,
-            font: `${config.fontWeight} ${textSizeAdjusted}px 'Open Sans', 'Arial', sans-serif`,
-            fill: new Fill({
-              color: config.textColor,
-            }),
-            stroke: new Stroke({
-              color: config.haloColor,
-              width: config.haloWidth,
-            }),
-            offsetY: config.offsetY,
-            overflow: true,
-            placement: 'point',
-          }),
-        })
-
-        return [dotStyle, textStyle]
-      }
-    },
-    createTinyPlacenameStyle() {
-      const styleConfig = {
-        0: {
-          textSize: 7,
-          fontWeight: 'bold',
-          textColor: 'black',
-          haloColor: 'rgba(255, 255, 255, 0.9)',
-          haloWidth: 3,
-          offsetY: -15,
-          minZoom: 1,
-          dotRadius: 6,
-          dotColor: 'rgba(0, 0, 0, 0.8)',
-          dotStrokeWidth: 2,
-          dotStrokeColor: 'white',
-        },
-        1: {
-          textSize: 7,
-          fontWeight: 'bold',
-          textColor: 'rgba(0, 0, 0, 0.9)',
-          haloColor: 'rgba(255, 255, 255, 0.85)',
-          haloWidth: 2.5,
-          offsetY: -12,
-          minZoom: 3,
-          dotRadius: 5,
-          dotColor: 'rgba(0, 0, 0, 0.7)',
-          dotStrokeWidth: 1.5,
-          dotStrokeColor: 'white',
-        },
-        2: {
-          textSize: 7,
-          fontWeight: 'normal',
-          textColor: 'rgba(0, 0, 0, 0.8)',
-          haloColor: 'rgba(255, 255, 255, 0.8)',
-          haloWidth: 2,
-          offsetY: -10,
-          minZoom: 5,
-          dotRadius: 4,
-          dotColor: 'rgba(0, 0, 0, 0.6)',
-          dotStrokeWidth: 1.5,
-          dotStrokeColor: 'white',
-        },
-      }
-      const this_ = this
-      return function (feature, resolution) {
-        const properties = feature.getProperties()
-        const name = properties.NAME
-        const scalerank = properties.SCALERANK
-
-        if (scalerank > 2) {
-          return null
-        }
-
-        const majorCanadianCities = [
-          'Toronto',
-          'Montreal',
-          'Vancouver',
-          'Calgary',
-          'Edmonton',
-          'Ottawa',
-          'Winnipeg',
-          'Québec',
-          'Hamilton',
-          'Halifax',
-        ]
-        if (
-          !(this_.currentCRS === 'EPSG:3995') &&
-          scalerank > 0 &&
-          !majorCanadianCities.includes(name)
-        ) {
-          return null
-        }
-
-        const config = styleConfig[scalerank]
-
-        if (!config) {
-          return null
-        }
-
-        const textStyle = new Style({
-          text: new Text({
-            text: name,
-            font: `${config.fontWeight} ${config.textSize}px 'Open Sans', 'Arial', sans-serif`,
-            fill: new Fill({
-              color: config.textColor,
-            }),
-            stroke: new Stroke({
-              color: config.haloColor,
-              width: config.haloWidth,
-            }),
-            offsetY: config.offsetY,
-            overflow: true,
-            placement: 'point',
-          }),
-        })
-
-        // Return both styles
-        return [textStyle]
-      }
     },
     getPreviewImage() {
       const crsNumber = this.currentCRS.split(':')[1]
@@ -865,10 +615,12 @@ export default {
 
       if (selections.base === 'OSM-Base') {
         localStorage.setItem('user-basemap', JSON.stringify(null))
-      } else if (selections.base === 'OSM-Grey') {
+      } else if (selections.base.startsWith('OSM-')) {
+        // The option's colour code (see OSM_VARIANTS).
+        const variant = OSM_VARIANTS[selections.base.split('-')[1]]
         localStorage.setItem(
           'user-basemap',
-          JSON.stringify([basename, '255,255,255']),
+          JSON.stringify([basename, variant.rgb.join()]),
         )
       } else if (selections.base === 'Others-CBMT') {
         localStorage.setItem(
@@ -882,29 +634,142 @@ export default {
         )
       }
     },
-    toggleVectorLayer(colors, source, colorName, displayCondition = undefined) {
-      const layer = this.$mapCanvas.mapObj
+    // Redraws the layers matching test, on the map and the menu previews.
+    redrawOverlays(test) {
+      ;[this.$mapCanvas.mapObj, ...Object.values(this.maps)].forEach((map) =>
+        map
+          ?.getLayers?.()
+          .getArray()
+          .filter(test)
+          .forEach((l) => l.changed()),
+      )
+    },
+    findLayers(map, layerName) {
+      return map
         .getLayers()
         .getArray()
-        .find((l) => l.get('layerName') === `${source}-${colorName}`)
-      if (!layer) {
-        this.$mapCanvas.mapObj.addLayer(
-          this.createVectorLayer(colors, source, colorName, displayCondition),
-        )
+        .filter((l) => l.get('layerName') === layerName)
+    },
+    // A basemap/overlay entry can map to several map layers (the MSC GeoMet
+    // Tiles basemap has one per MVT layer, plus Natural Earth for the rest of
+    // the world; the Boundaries overlay has GeoMet outlines plus Natural
+    // Earth); they all share the same layerName.
+    createBaseLayers(
+      colors,
+      source,
+      colorName,
+      displayCondition = undefined,
+      forPreview = false,
+    ) {
+      if (source === 'Overlay' && colorName === 'Places') {
+        return [
+          createPlacesLayer({
+            getLanguage: () => this.$i18n.locale,
+            getTheme: () => this.overlaysTheme,
+            // With "Outside Canada: Hidden", only labels in Canada.
+            getFilter: () =>
+              canadaFilter(this.store, () =>
+                this.redrawOverlays((l) => l.get('placesLayer')),
+              ),
+            zIndex: this.sources[source].colors[colorName].zIndex,
+            layerName: `${source}-${colorName}`,
+          }),
+        ]
+      }
+      const geomet = geometTilesAvailable(this.currentCRS)
+      if (source === 'Overlay' && colorName === 'Boundaries' && geomet) {
+        const worldUrl =
+          displayCondition || this.sources.Simplified.displayCondition
+        return createGeometBoundaryLayers({
+          crs: this.currentCRS,
+          layerName: `${source}-${colorName}`,
+          zIndex: this.sources[source].colors[colorName].zIndex,
+          world: worldUrl
+            ? {
+                url: worldUrl.replace('CRS', this.currentCRS.split(':')[1]),
+                ...this.vectorTileGrid(),
+              }
+            : null,
+          getStyle: () => colors[this.overlaysTheme],
+          getOnlyCanada: () => this.hiddenOutsideCanada,
+        })
+      }
+      if (source === 'Simplified' && geomet) {
+        const worldUrl =
+          displayCondition || this.sources[source].displayCondition
+        const layers = createGeometLayers({
+          crs: this.currentCRS,
+          colorName,
+          layerName: `${source}-${colorName}`,
+          zIndex: this.sources[source].zIndex,
+          world: worldUrl
+            ? {
+                url: worldUrl.replace('CRS', this.currentCRS.split(':')[1]),
+                ...this.vectorTileGrid(),
+              }
+            : null,
+          getWaterRGB: forPreview ? () => this.previewWaterRGB : () => this.rgb,
+          options: this.mapDetails,
+          forPreview,
+        })
+        // Lakes and rivers are not tied to a province in the tiles: hide
+        // them outside the focused province by clipping.
+        layers
+          .filter((l) => FOCUS_CLIPPED_ROLES.has(l.get('geometRole')))
+          .forEach((l) => attachFocusClip(l, this.store))
+        return layers
+      }
+      // Themed styles (Boundaries) are picked at render time.
+      const style =
+        colors && !Array.isArray(colors) && colors.light
+          ? () => colors[this.overlaysTheme]
+          : colors
+      return [
+        this.createVectorLayer(style, source, colorName, displayCondition),
+      ]
+    },
+    toggleVectorLayer(colors, source, colorName, displayCondition = undefined) {
+      const map = this.$mapCanvas.mapObj
+      const layers = this.findLayers(map, `${source}-${colorName}`)
+      if (layers.length === 0) {
+        this.createBaseLayers(
+          colors,
+          source,
+          colorName,
+          displayCondition,
+        ).forEach((l) => map.addLayer(l))
       } else {
-        this.$mapCanvas.mapObj.removeLayer(layer)
+        layers.forEach((l) => map.removeLayer(l))
       }
     },
     toggleVectorLayerStyle(colors, source, oldColorName, newColorName, zIndex) {
-      const layer = this.$mapCanvas.mapObj
-        .getLayers()
-        .getArray()
-        .find((l) => l.get('layerName') === `${source}-${oldColorName}`)
+      const map = this.$mapCanvas.mapObj
+      const oldLayers = this.findLayers(map, `${source}-${oldColorName}`)
+      if (oldLayers.some((l) => l.get('geometTiles'))) {
+        oldLayers.forEach((l) => map.removeLayer(l))
+        this.createBaseLayers(colors, source, newColorName).forEach((l) =>
+          map.addLayer(l),
+        )
+        return
+      }
+      const layer = oldLayers[0]
       layer.setStyle(colors)
       layer.setProperties({
         layerName: `${source}-${newColorName}`,
       })
       layer.setZIndex(zIndex)
+    },
+    // Tile grid and layer extent of the Natural Earth tilesets
+    // (VITE_SIMPLIFIED_BOUNDARIES) in the current CRS.
+    vectorTileGrid() {
+      let extent
+      const tileGrid = this.tilegrids[this.currentCRS]
+      if (this.currentCRS === 'EPSG:3995') {
+        extent = [-3299207.53, -3333134.03, 3299207.53, 3333134.03]
+      } else if (this.currentCRS === 'EPSG:3978') {
+        extent = [-7192737.96, -3004297.73, 5183275.29, 4484204.83]
+      }
+      return { extent, tileGrid }
     },
     createVectorLayer(colors, source, colorName, displayCondition = undefined) {
       displayCondition =
@@ -912,20 +777,7 @@ export default {
       const sourceValues = this.sources[source]
       const zIndex =
         sourceValues.zIndex || sourceValues.colors[colorName].zIndex
-      let extent
-      let tileGrid = this.tilegrids[this.currentCRS]
-      if (this.currentCRS === 'EPSG:3995') {
-        extent = [-3299207.53, -3333134.03, 3299207.53, 3333134.03]
-      } else if (this.currentCRS === 'EPSG:3978') {
-        extent = [-7192737.96, -3004297.73, 5183275.29, 4484204.83]
-      } else if (this.currentCRS === 'EPSG:3857') {
-        if (
-          (source === 'Overlay' && colorName !== 'Places') ||
-          source === 'Simplified'
-        ) {
-          tileGrid = this.tilegrids['EPSG:3857-Boundaries']
-        }
-      }
+      const { extent, tileGrid } = this.vectorTileGrid()
       return new VectorTileLayer({
         source: new VectorTileSource({
           format: new MVT(),
@@ -969,17 +821,13 @@ export default {
       const style = sourceValues.colors[color.name]
       const displayCondition =
         style.displayCondition || sourceValues.displayCondition
-      let colorValue = color.value
-      if (color.name === 'Places') {
-        colorValue = this.createTinyPlacenameStyle()
-      }
-      const vtLayerTC = this.createVectorLayer(
-        colorValue,
+      this.createBaseLayers(
+        color.value,
         source,
         color.name,
         displayCondition,
-      )
-      previewMap.addLayer(vtLayerTC)
+        true,
+      ).forEach((l) => previewMap.addLayer(l))
       this.vectorRefs.push(this.$refs[target][0])
 
       const background = {
@@ -1035,16 +883,7 @@ export default {
       return previewMap
     },
     osmInit(previewMap, _, color, source) {
-      const osm = new TileLayer({ source: new OSM() })
-      previewMap.addLayer(osm)
-
-      if (!color.value.every((item) => item === null)) {
-        const callback = (evt) => {
-          this.createColoredBasemapCallback(color.value, evt)
-        }
-
-        previewMap.getLayers().getArray()[0].on('postrender', callback)
-      }
+      previewMap.addLayer(osmLayer(color.name))
       previewMap.on('click', () => {
         this.isUserInitiated = true
         const newSelection = `${source}-${color.name}`
@@ -1197,13 +1036,43 @@ export default {
       this.isMapColored = true
     },
     updateMap(map) {
+      // Simplified basemap and Boundaries overlay layers are rebuilt rather
+      // than re-sourced: whether they use MSC GeoMet Tiles, and their layer
+      // set, depend on the projection.
+      const rebuilt = (layerName) =>
+        layerName === 'Overlay-Boundaries' ||
+        layerName.split('-')[0] === 'Simplified'
+      const rebuiltNames = new Set()
+      map
+        .getLayers()
+        .getArray()
+        .slice()
+        .forEach((layer) => {
+          const layerName = layer.get('layerName')
+          if (layerName && rebuilt(layerName)) {
+            rebuiltNames.add(layerName)
+            map.removeLayer(layer)
+          }
+        })
+      rebuiltNames.forEach((layerName) => {
+        const [source, colorName] = layerName.split('-')
+        const params = this.sources[source].colors[colorName]
+        this.createBaseLayers(
+          source === 'Overlay' ? params.style : params,
+          source,
+          colorName,
+          source === 'Overlay' ? params.displayCondition : undefined,
+          map !== this.$mapCanvas.mapObj,
+        ).forEach((l) => map.addLayer(l))
+      })
+
       map
         .getLayers()
         .getArray()
         .forEach((layer) => {
           if (layer instanceof VectorTileLayer) {
             const layerName = layer.get('layerName')
-            if (!layerName) {
+            if (!layerName || rebuilt(layerName)) {
               return
             }
             const [layerSource, layerColor] = layerName.split('-')
@@ -1212,20 +1081,7 @@ export default {
             const displayCondition =
               style.displayCondition || source.displayCondition
 
-            let extent
-            let tileGrid = this.tilegrids[this.currentCRS]
-            if (this.currentCRS === 'EPSG:3995') {
-              extent = [-3299207.53, -3333134.03, 3299207.53, 3333134.03]
-            } else if (this.currentCRS === 'EPSG:3978') {
-              extent = [-7192737.96, -3004297.73, 5183275.29, 4484204.83]
-            } else if (this.currentCRS === 'EPSG:3857') {
-              if (
-                (layerSource === 'Overlay' && layerColor !== 'Places') ||
-                layerSource === 'Simplified'
-              ) {
-                tileGrid = this.tilegrids['EPSG:3857-Boundaries']
-              }
-            }
+            const { extent, tileGrid } = this.vectorTileGrid()
 
             const newSource = new VectorTileSource({
               format: new MVT(),
@@ -1295,7 +1151,7 @@ export default {
           if (!this.backgroundColor) {
             let currentColor = this.basemapSelection.split('-')[1]
             if (
-              currentColor === 'Base' ||
+              !this.sources.NoBasemap.colors[currentColor] ||
               this.basemapSelection.split('-')[0] === 'Others'
             ) {
               currentColor = 'Water'
@@ -1332,88 +1188,82 @@ export default {
 </script>
 
 <style scoped>
-.color-options {
+.source-group + .source-group {
+  margin-top: 10px;
+}
+.source-label {
+  font-size: 0.85rem;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.tile-grid {
   display: grid;
-  grid-gap: 3px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
-
-.color-options {
-  grid-template-columns: repeat(3, 1fr);
+.tile-grid.swatches {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-
-.map-preview {
-  width: 98px;
-  height: 80px;
-  border: 1px solid #ccc;
-  position: relative;
-}
-
-.color-options.four-items {
-  grid-template-columns: repeat(4, 1fr);
-}
-
-.color-options.four-items .map-preview {
-  width: 71px;
-  height: 62px;
-}
-
-.map-preview.selected {
-  border: 1px solid #007bff;
-  transform: scale(1.05);
-}
-
-.map-preview.selected::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  box-shadow: inset 0 0 0 2px #007bff;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.map-preview-container {
+.tile {
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
 }
-
-.map-preview-container span {
-  word-break: break-word;
+.tile-frame {
+  position: relative;
+  width: 100%;
+  height: 68px;
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: 0 0 0 1px rgba(var(--v-border-color), var(--v-border-opacity));
+  transition: box-shadow 0.15s ease;
+}
+.swatches .tile-frame {
+  height: 30px;
+}
+.tile-frame:hover {
+  box-shadow: 0 0 0 1px rgba(var(--v-theme-primary), 0.7);
+}
+.tile.selected .tile-frame {
+  box-shadow: 0 0 0 2px rgb(var(--v-theme-primary));
+}
+.tile-map {
+  width: 100%;
+  height: 100%;
+}
+.tile-image {
+  display: block;
+  object-fit: cover;
+}
+.tile-check {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 2;
+  border-radius: 50%;
+  background: rgb(var(--v-theme-surface));
+  pointer-events: none;
+}
+.swatches .tile-check {
+  top: 50%;
+  right: 50%;
+  transform: translate(50%, -50%);
+}
+.tile-label {
+  margin-top: 3px;
+  max-width: 100%;
+  font-size: 0.8rem;
+  line-height: 1.2;
   text-align: center;
-  font-size: 0.95rem;
-  max-width: 98px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
 }
-
-.map-previews-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  max-width: calc(100% + 4px);
-  margin: 0 auto;
-  overflow-y: auto;
-  padding-right: 8px;
-  margin-right: -4px;
-  margin-left: -2px;
-  padding-left: 2px;
-}
-
-@media (max-height: 730px) {
-  .map-previews-grid {
-    max-height: calc(100vh - 52px - 102px - 10px);
-  }
-}
-
-@media (max-width: 959px) and (max-height: 730px) {
-  .map-previews-grid {
-    max-height: calc(100vh - 94px - 102px - 10px);
-  }
-}
-
-.source-group {
-  display: flex;
-  flex-direction: column;
+.tile.selected .tile-label {
+  color: rgb(var(--v-theme-on-surface));
+  font-weight: 500;
 }
 </style>

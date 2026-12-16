@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import layerTrees from '../assets/trees'
 import wmsSources from '../assets/wms_sources_configs.json'
 import IntegerAssigner from '../utils/IntegerAssigner.js'
+import { MAP_DETAILS_DEFAULTS } from '../utils/geometTiles.js'
 
 export const useStore = defineStore('store', {
   state: () => ({
@@ -105,6 +106,8 @@ export const useStore = defineStore('store', {
     outputDate: null,
     outputFormat: 'MP4',
     outputSize: null,
+    // MSC GeoMet Tiles basemap display options (see geometTiles.js)
+    mapDetails: { ...MAP_DETAILS_DEFAULTS },
     overlays: [],
     pendingErrorResolution: false,
     permalink: null,
@@ -236,6 +239,7 @@ export const useStore = defineStore('store', {
     getOutputDate: (state) => state.outputDate,
     getOutputFormat: (state) => state.outputFormat,
     getOutputSize: (state) => state.outputSize,
+    getMapDetails: (state) => state.mapDetails,
     getOverlays: (state) => state.overlays,
     getPendingErrorResolution: (state) => state.pendingErrorResolution,
     getPermalink: (state) => state.permalink,
@@ -421,6 +425,9 @@ export const useStore = defineStore('store', {
     },
     setWmsSourceURL(newWmsSource) {
       this.currentWmsSource = newWmsSource
+    },
+    setMapDetails(options) {
+      Object.assign(this.mapDetails, options)
     },
     toggleOverlay(overlay) {
       const index = this.overlays.indexOf(overlay)
