@@ -126,6 +126,7 @@ import { compareVersions } from 'ol/string.js'
 
 import datetimeManipulations from '../../mixins/datetimeManipulations'
 import WMSTileCache from '@/utils/WMSTileCache'
+import { getMapRequest } from '@/utils/wmsRequest.js'
 
 export default {
   inject: ['store'],
@@ -548,11 +549,14 @@ export default {
             const globalStartIndex = this.datetimeRangeSlider[0]
             const globalEndIndex = this.datetimeRangeSlider[1]
 
-            // Build URL params
-            const extent = view
-              .calculateExtent()
-              .map((coord) => Math.round(coord * 1e6) / 1e6)
-            const [width, height] = this.$mapCanvas.mapObj.getSize()
+            // Build URL params: the same BBOX and size as OpenLayers'
+            // own request, so the prefetched images are used
+            const request = getMapRequest(this.$mapCanvas.mapObj, layer)
+            if (!request) return // nothing in view to prefetch
+            const extent = request.extent.map(
+              (coord) => Math.round(coord * 1e6) / 1e6,
+            )
+            const [width, height] = request.size
             const currentStyle = layer.get('layerCurrentStyle')
             // Destructured like this to keep exact parameter order for caching
             let urlParams = {

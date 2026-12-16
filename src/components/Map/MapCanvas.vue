@@ -63,10 +63,8 @@ import ImageWMS from 'ol/source/ImageWMS'
 import KML from 'ol/format/KML.js'
 import Map from 'ol/Map'
 import OLImage from 'ol/layer/Image'
-import OSM from 'ol/source/OSM'
 import Rotate from 'ol/control/Rotate.js'
 import Stroke from 'ol/style/Stroke.js'
-import TileLayer from 'ol/layer/Tile'
 import TopoJSON from 'ol/format/TopoJSON.js'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
@@ -82,6 +80,9 @@ import 'ol-contextmenu/dist/ol-contextmenu.css'
 
 import { useI18n } from 'vue-i18n'
 import { version } from '../../../package.json'
+
+import { applyClipExtent, attachProvinceMask } from '@/utils/provinceMask.js'
+import { osmLayer } from '@/utils/versatiles.js'
 
 export default {
   inject: ['store'],
@@ -125,7 +126,8 @@ export default {
 
     this.$mapCanvas.mapObj = new Map({
       target: this.$refs['map'],
-      layers: [new TileLayer({ source: new OSM() }), this.graticule],
+      // OSM basemap; MapPreviews sets the selected option's source.
+      layers: [osmLayer(), this.graticule],
       view: new View({
         center: fromLonLat([-90, 55]),
         zoom: 4,
@@ -492,6 +494,7 @@ export default {
         layerXmlName: layerData.xmlName,
         legendColor: this.randomHSVtoRGB(),
       })
+      attachProvinceMask(imageLayer, this.store)
 
       if (layerData.isTemporal) {
         imageLayer.setProperties({
@@ -686,6 +689,11 @@ export default {
     collapsedControls() {
       return this.store.getCollapsedControls
     },
+    // What data layers' clip extent depends on (see provinceMask.js).
+    clipState() {
+      const { clip, focus } = this.store.getMapDetails
+      return [clip, focus, this.store.getBasemap, this.currentCRS].join('|')
+    },
     crsList() {
       return this.store.getCrsList
     },
@@ -760,6 +768,11 @@ export default {
     },
   },
   watch: {
+    clipState() {
+      this.$mapLayers.arr.forEach((layer) => {
+        if (layer instanceof OLImage) applyClipExtent(layer, this.store)
+      })
+    },
     async collapsedControls(collapsed) {
       await this.waitForElements()
       const scaleLineElement = document.querySelector('.ol-scale-line')

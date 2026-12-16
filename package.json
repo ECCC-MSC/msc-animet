@@ -9,6 +9,7 @@
     "deploy": "./deploy/gh-pages/deploy.sh"
   },
   "dependencies": {
+    "@fontsource/noto-sans": "^5.3.0",
     "@mdi/font": "7.4.47",
     "axios": "^1.7.2",
     "axios-retry": "^4.4.2",

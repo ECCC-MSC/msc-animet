@@ -12,6 +12,7 @@ import proj4 from 'proj4'
 import { BASE62, POS_STEPS, W_STEPS } from '@/utils/legendScale'
 import { Duration } from 'luxon'
 import { register } from 'ol/proj/proj4'
+import { decodeMapDetails, LEGACY_MAP_DETAILS } from '@/utils/geometTiles.js'
 
 export default {
   inject: ['store'],
@@ -27,6 +28,7 @@ export default {
     'play',
     'range',
     'lang',
+    'details',
   ],
   data() {
     return {
@@ -65,6 +67,21 @@ export default {
 
     if (this.grat === '1') {
       this.store.setShowGraticules(true)
+    }
+
+    // Map details of the MSC GeoMet Tiles basemap: from the permalink, else
+    // lakes only for permalinks made before map details existed (the
+    // Simplified basemap was country/province fills only), else the user's
+    // last settings when no permalink is used.
+    let mapDetails = decodeMapDetails(this.details)
+    if (!mapDetails && this.basemap?.startsWith('Simplified')) {
+      mapDetails = LEGACY_MAP_DETAILS
+    }
+    if (!mapDetails && this.allPropsUndefined) {
+      mapDetails = decodeMapDetails(localStorage.getItem('user-map-details'))
+    }
+    if (mapDetails) {
+      this.store.setMapDetails(mapDetails)
     }
   },
   async mounted() {

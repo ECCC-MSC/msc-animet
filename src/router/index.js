@@ -20,6 +20,7 @@ const routes = [
       play: route.query.play,
       range: route.query.range,
       lang: route.query.lang,
+      details: route.query.details,
     }),
   },
   {

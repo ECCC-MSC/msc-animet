@@ -12,9 +12,7 @@ import ImageWMS from 'ol/source/ImageWMS'
 import Map from 'ol/Map'
 import MVT from 'ol/format/MVT.js'
 import OLImage from 'ol/layer/Image'
-import OSM from 'ol/source/OSM'
 import Stroke from 'ol/style/Stroke.js'
-import TileLayer from 'ol/layer/Tile'
 import View from 'ol/View'
 import { Vector as VectorLayer } from 'ol/layer.js'
 import { Vector as VectorSource } from 'ol/source.js'
@@ -23,12 +21,21 @@ import VectorTileSource from 'ol/source/VectorTile.js'
 
 import 'ol/ol.css'
 
+import {
+  attachFocusClip,
+  attachProvinceMask,
+  canadaFilter,
+  FOCUS_CLIPPED_ROLES,
+} from '@/utils/provinceMask.js'
+import { osmLayer, osmVariantName, showOsmVariant } from '@/utils/versatiles.js'
+import { createPlacesLayer } from '@/utils/versatilesLabels.js'
+import { overlayTheme } from '@/utils/overlayTheme.js'
+
 export default {
   inject: ['store'],
   data() {
     return {
       copiedLayers: [],
-      darkOSMCallback: null,
       loaded: 0,
       loading: 0,
     }
@@ -105,7 +112,7 @@ export default {
 
       this.$animationCanvas.mapObj = new Map({
         target: this.$refs['animation-canvas'],
-        layers: [new TileLayer({ source: new OSM() }), graticule],
+        layers: [osmLayer(), graticule],
         view: new View({
           center: fromLonLat([-90, 55]),
           zoom: 4,
@@ -186,50 +193,9 @@ export default {
         })
       }
     },
+    // The main map's OSM basemap option (see OSM_VARIANTS).
     coloredBasemapHandler() {
-      if (this.rgb.length === 0) return
-      if (this.darkOSMCallback === null) {
-        this.darkOSMCallback = (evt) => {
-          evt.context.globalCompositeOperation = 'color'
-          evt.context.fillStyle = 'rgb(0,0,0)'
-          evt.context.fillRect(
-            0,
-            0,
-            evt.context.canvas.width,
-            evt.context.canvas.height,
-          )
-          evt.context.globalCompositeOperation = 'overlay'
-          evt.context.fillStyle = 'rgb(0,0,0)'
-          evt.context.fillRect(
-            0,
-            0,
-            evt.context.canvas.width,
-            evt.context.canvas.height,
-          )
-          evt.context.globalCompositeOperation = 'difference'
-          evt.context.fillStyle =
-            'rgba(' +
-            [
-              255 - this.rgb[0],
-              255 - this.rgb[1],
-              255 - this.rgb[2],
-              1.0,
-            ].toString() +
-            ')'
-          evt.context.fillRect(
-            0,
-            0,
-            evt.context.canvas.width,
-            evt.context.canvas.height,
-          )
-          evt.context.globalCompositeOperation = 'source-over'
-        }
-      }
-      this.$animationCanvas.mapObj
-        .getLayers()
-        .getArray()[0]
-        .on('postrender', this.darkOSMCallback)
-      this.$animationCanvas.mapObj.updateSize()
+      showOsmVariant(this.$animationCanvas.mapObj, osmVariantName(this.rgb))
     },
     copyLayers() {
       this.$mapLayers.arr.forEach((layer) => {
@@ -254,6 +220,7 @@ export default {
               source: newSource,
             })
             newLayer.setProperties(originalProperties)
+            attachProvinceMask(newLayer, this.store)
             newLayer.getSource().on('imageloaderror', (e) => {
               const layer = this.$mapLayers.arr.find(
                 (l) => l.get('layerName') === newLayer.get('layerName'),
@@ -266,6 +233,10 @@ export default {
           }
         }
       })
+      // Layers sharing a source on the map (e.g. the MSC GeoMet Tiles
+      // basemap, one layer per MVT layer) share one here too, so each tile
+      // is fetched once.
+      const vectorTileSources = new WeakMap()
       this.$mapCanvas.mapObj.getLayers().forEach((layer) => {
         if (layer instanceof VectorTileLayer) {
           const originalSource = layer.getSource()
@@ -275,20 +246,40 @@ export default {
           delete originalProperties.map
           delete originalProperties.source
 
+          if (!vectorTileSources.has(originalSource)) {
+            vectorTileSources.set(
+              originalSource,
+              new VectorTileSource({
+                format: new MVT(),
+                url: originalUrl,
+                tileGrid: originalSource.getTileGrid(),
+                projection: this.currentCRS,
+              }),
+            )
+          }
           const vectorTile = new VectorTileLayer({
-            source: new VectorTileSource({
-              format: new MVT(),
-              url: originalUrl,
-              tileGrid: originalSource.getTileGrid(),
-              projection: this.currentCRS,
-            }),
+            source: vectorTileSources.get(originalSource),
             style: originalStyle,
+            renderMode: layer.getRenderMode(),
             ...originalProperties,
           })
+          if (FOCUS_CLIPPED_ROLES.has(vectorTile.get('geometRole'))) {
+            attachFocusClip(vectorTile, this.store)
+          }
 
           this.$animationCanvas.mapObj.addLayer(vectorTile)
         }
-        if (layer instanceof VectorLayer) {
+        if (layer.get('placesLayer')) {
+          // Loads its own labels for the export's view.
+          const places = createPlacesLayer({
+            getLanguage: () => this.$i18n.locale,
+            getTheme: () => overlayTheme(this.store.getBasemap, this.rgb),
+            getFilter: () => canadaFilter(this.store, () => places.changed()),
+            zIndex: layer.getZIndex(),
+            visible: layer.getVisible(),
+          })
+          this.$animationCanvas.mapObj.addLayer(places)
+        } else if (layer instanceof VectorLayer) {
           const newSource = new VectorSource({
             features: layer
               .getSource()
