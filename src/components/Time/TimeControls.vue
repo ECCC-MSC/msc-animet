@@ -570,7 +570,8 @@ export default {
             if (currentStyle !== null) {
               urlParams.STYLES = currentStyle
             }
-            urlParams.TRANSPARENT = 'true'
+            // As OpenLayers sends it (TRUE since 10.11), so the URLs match
+            urlParams.TRANSPARENT = 'TRUE'
             urlParams.LAYERS = layer.get('layerName').split('/')[0]
             if (layer.getSource().getParams().INTERPOLATION) {
               urlParams.INTERPOLATION = 'true'

@@ -1,6 +1,6 @@
 // Area and pixel size of the GetMap request OpenLayers makes for an
 // ImageWMS layer (ratio 1) on a map, so that prefetched URLs match it and
-// hit the frame cache. Mirrors OpenLayers 10.2 step by step, with its own
+// hit the frame cache. Mirrors OpenLayers 10.11 step by step, with its own
 // functions:
 //   ol/renderer/canvas/ImageLayer#prepareFrame: view extent cut to the
 //     layer extent (set while data is clipped to a province)
