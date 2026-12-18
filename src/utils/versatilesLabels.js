@@ -22,7 +22,8 @@ import '@fontsource/noto-sans/400.css'
 
 import labelStyle from '@/assets/versatiles/labels.json'
 import labelStyleDark from '@/assets/versatiles/labels-dark.json'
-import { ATTRIBUTIONS, versatilesTileUrl } from '@/utils/versatiles.js'
+import { ATTRIBUTIONS, VERSATILES_URL } from '@/utils/versatiles.js'
+import { fetchVectorTile } from '@/utils/versatilesRender.js'
 
 const RESOLUTION_Z0 = 78271.51696402048 // 512 px Web Mercator tiles
 const HALF_WORLD = 20037508.342789244
@@ -70,22 +71,16 @@ function loadTile(z, x, y) {
       -HALF_WORLD + (x + 1) * size,
       HALF_WORLD - y * size,
     ]
-    entry = fetch(versatilesTileUrl('osm', z, x, y))
-      .then((response) => {
-        if (response.status === 404) return null
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return response.arrayBuffer()
-      })
-      .then((data) => {
-        if (!data) return []
-        return format
-          .readFeatures(data, { extent, featureProjection: 'EPSG:3857' })
-          .map((f) => {
-            const { geometry, ...properties } = f.getProperties()
-            return { properties, coordinate: geometry.getCoordinates() }
-          })
-          .filter((label) => label.properties.name && wanted(label.properties))
-      })
+    entry = fetchVectorTile(VERSATILES_URL, 'osm', z, x, y).then((data) => {
+      if (!data) return []
+      return format
+        .readFeatures(data, { extent, featureProjection: 'EPSG:3857' })
+        .map((f) => {
+          const { geometry, ...properties } = f.getProperties()
+          return { properties, coordinate: geometry.getCoordinates() }
+        })
+        .filter((label) => label.properties.name && wanted(label.properties))
+    })
     entry.catch(() => tileCache.delete(key))
     if (tileCache.size >= MAX_CACHED_TILES) {
       tileCache.delete(tileCache.keys().next().value)

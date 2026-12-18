@@ -692,6 +692,7 @@ export default {
             : null,
           getStyle: () => colors[this.overlaysTheme],
           getOnlyCanada: () => this.hiddenOutsideCanada,
+          forPreview,
         })
       }
       if (source === 'Simplified' && geomet) {
