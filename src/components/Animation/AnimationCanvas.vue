@@ -238,7 +238,9 @@ export default {
       // is fetched once.
       const vectorTileSources = new WeakMap()
       this.$mapCanvas.mapObj.getLayers().forEach((layer) => {
-        if (layer instanceof VectorTileLayer) {
+        // The export's frames are still: lines drawn for a moving map
+        // (whileMoving, see geometTiles.js) would be drawn twice.
+        if (layer instanceof VectorTileLayer && !layer.get('whileMoving')) {
           const originalSource = layer.getSource()
           const originalUrl = originalSource.getUrls()[0]
           const originalStyle = layer.getStyle()

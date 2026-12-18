@@ -5,10 +5,15 @@
 // Message in:  { id, baseUrl, style, z, x, y }
 // Message out: { id, bitmap } (ImageBitmap, transferred) or { id, error }
 
-import { renderTile, STYLES, TILE_SIZE } from '@/utils/versatilesRender.js'
+import {
+  renderTile,
+  STYLES,
+  TILE_SIZE,
+  vectorTileOrigin,
+} from '@/utils/versatilesRender.js'
 
 const CACHE_NAME = 'animet-versatiles'
-const CACHE_HOURS = 12
+const CACHE_HOURS = 24 * 7
 const MAX_CACHED = 1500 // about 50-100 MB of WebP tiles
 // Changes with the bundled styles, so a style update redraws the tiles.
 const RENDER_VERSION = `1-${STYLES.colorful.metadata['versatiles-style']}`
@@ -26,7 +31,7 @@ function openCache() {
 }
 
 function cacheKey({ baseUrl, style, z, x, y }) {
-  const server = encodeURIComponent(baseUrl)
+  const server = encodeURIComponent(vectorTileOrigin(baseUrl))
   return `${self.location.origin}/__versatiles/${RENDER_VERSION}/${server}/${style}/${z}/${x}/${y}`
 }
 

@@ -7,6 +7,7 @@ import Projection from 'ol/proj/Projection.js'
 import VectorTileLayer from 'ol/layer/VectorTile.js'
 import CanvasImmediateRenderer from 'ol/render/canvas/Immediate.js'
 import { stylefunction } from 'ol-mapbox-style'
+import { Compression, PMTiles } from 'pmtiles'
 
 import colorful from '@/assets/versatiles/colorful.json'
 import gray from '@/assets/versatiles/gray.json'
@@ -34,6 +35,69 @@ export function versatilesTileUrl(baseUrl, path, z, x, y) {
   return `${baseUrl}/tiles/${path}/${z}/${x}/${y}`
 }
 
+// Where the vector tilesets (osm, landcover-vectors) come from, first set
+// first:
+// - VITE_VERSATILES_PMTILES: URL of a folder holding them as PMTiles
+//   archives, <path>.pmtiles (osm.pmtiles, landcover-vectors.pmtiles), read
+//   with HTTP range requests from plain static storage (e.g. Cloudflare R2);
+//   their tiles must be gzip-compressed, as browsers cannot decompress
+//   brotli.
+// - VITE_VERSATILES_VECTOR_URL: a server with the same tile URLs as
+//   tiles.versatiles.org, <url>/tiles/<path>/{z}/{x}/{y}, e.g. a Cloudflare
+//   Worker serving those PMTiles archives one cached tile per URL, quicker
+//   than range requests once tiles are in its cache.
+// - The VersaTiles server, VITE_VERSATILES_URL, which also serves the
+//   satellite imagery in every case.
+const setting = (value) => (value || '').trim().replace(/\/$/, '')
+export const PMTILES_URL = setting(import.meta.env.VITE_VERSATILES_PMTILES)
+export const VECTOR_URL = setting(import.meta.env.VITE_VERSATILES_VECTOR_URL)
+
+// Where vector tiles come from, for caches of drawn tiles.
+export function vectorTileOrigin(baseUrl) {
+  return PMTILES_URL || VECTOR_URL || baseUrl
+}
+
+// Open PMTiles archives, by path: promises of a PMTiles whose header has
+// been read and checked.
+const archives = new Map()
+function pmtilesArchive(path) {
+  if (!archives.has(path)) {
+    const url = `${PMTILES_URL}/${path}.pmtiles`
+    const archive = new PMTiles(url)
+    archives.set(
+      path,
+      archive
+        .getHeader()
+        .then((header) => {
+          if (header.tileCompression === Compression.Brotli) {
+            throw new Error(
+              `${url}: brotli-compressed tiles; convert with --compress gzip`,
+            )
+          }
+          return archive
+        })
+        .catch((error) => {
+          archives.delete(path) // try again with the next tile
+          throw error
+        }),
+    )
+  }
+  return archives.get(path)
+}
+
+// Vector tile z/x/y of tileset path: its MVT data (an ArrayBuffer), or null
+// where there is none (e.g. open ocean).
+export async function fetchVectorTile(baseUrl, path, z, x, y) {
+  if (PMTILES_URL) {
+    const tile = await (await pmtilesArchive(path)).getZxy(z, x, y)
+    return tile?.data ?? null
+  }
+  const response = await fetch(versatilesTileUrl(VECTOR_URL || baseUrl, path, z, x, y))
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return response.arrayBuffer()
+}
+
 // Parsed tiles ("<source>/<z>/<x>/<y>" -> Promise of { features, extent }),
 // least recently used dropped first.
 const MAX_CACHED_TILES = 400
@@ -46,15 +110,8 @@ function loadTile(baseUrl, sourceName, z, x, y) {
   if (entry) {
     tileCache.delete(key)
   } else {
-    const url = versatilesTileUrl(baseUrl, TILESETS[sourceName].path, z, x, y)
-    entry = fetch(url)
-      .then((response) => {
-        // No tile there (e.g. open ocean): nothing to draw.
-        if (response.status === 404) return null
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return response.arrayBuffer()
-      })
-      .then((data) => {
+    entry = fetchVectorTile(baseUrl, TILESETS[sourceName].path, z, x, y).then(
+      (data) => {
         if (!data) return { features: [], extent: 4096 }
         const features = format.readFeatures(data)
         // Tile pixel extent (4096 in VersaTiles tiles).
@@ -70,7 +127,8 @@ function loadTile(baseUrl, sourceName, z, x, y) {
         })
         features.forEach((feature) => feature.transform(yUp))
         return { features, extent }
-      })
+      },
+    )
     entry.catch(() => tileCache.delete(key))
     if (tileCache.size >= MAX_CACHED_TILES) {
       tileCache.delete(tileCache.keys().next().value)

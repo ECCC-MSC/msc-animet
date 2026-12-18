@@ -18,6 +18,7 @@ import MVT from 'ol/format/MVT.js'
 import TileGrid from 'ol/tilegrid/TileGrid.js'
 import VectorTileLayer from 'ol/layer/VectorTile.js'
 import VectorTileSource from 'ol/source/VectorTile.js'
+import ViewHint from 'ol/ViewHint.js'
 import { Fill, Stroke, Style } from 'ol/style'
 
 const URL_TEMPLATE = import.meta.env.VITE_GEOMET_TILES
@@ -190,6 +191,142 @@ export function provinceExtent(code) {
 //   river                  river colour (null: the water colour)
 const PT = 4 / 3 // 1pt in CSS pixels
 const LINE_ROLES = new Set(['worldBorders', 'rivers', 'roads', 'borders'])
+
+// Drawing while the map moves. Lines are drawn as vectors at the current
+// resolution ('vector'): 'hybrid' (the default) draws them into tile
+// images, which are scaled and blurry at zoom levels between the tile
+// grid's. But 'vector' draws every line again on each frame, and each layer
+// draws its own tile images: too slow while the map moves (about 8 frames
+// per second with the Boundaries overlay, 6 with the basemap too). So
+// while the map moves (animations and interactions), each tile source's
+// layers make way for one 'hybrid' layer drawing all their features in
+// their order (combinedLayer), and the line layers have a 'hybrid' copy
+// for when that cannot be (lineOrFillLayers).
+// Layers only shown while the map moves are also drawn, unseen, while it is
+// still: no tiles load during a move, so theirs have to be ready before.
+// They have canvases of their own (className), as drawing them unseen into
+// a canvas shared with other layers would show them.
+function isMoving(frameState) {
+  const hints = frameState.viewHints
+  return hints[ViewHint.ANIMATING] > 0 || hints[ViewHint.INTERACTING] > 0
+}
+
+// A layer whose drawWhen(moving) returns 'show', 'prepare' (draw unseen) or
+// null (do not draw).
+class MotionVectorTileLayer extends VectorTileLayer {
+  constructor(options) {
+    const { drawWhen, ...rest } = options
+    super(rest)
+    this.drawWhen_ = drawWhen
+  }
+
+  render(frameState, target) {
+    const draw = this.drawWhen_(isMoving(frameState))
+    if (!draw) return null
+    const element = super.render(frameState, target)
+    return draw === 'show' ? element : null
+  }
+}
+
+// Options of the layers only shown while the map moves.
+const MOVING_OPTIONS = {
+  renderMode: 'hybrid',
+  whileMoving: true,
+  className: 'ol-layer geomet-while-moving',
+  // New tile images for tiles already loaded, e.g. at the next zoom level
+  // during a zoom.
+  updateWhileAnimating: true,
+  updateWhileInteracting: true,
+}
+
+// Map layers for options (VectorTileLayer options) when the source's layers
+// are combined while the map moves if combined() (see combinedLayer): a
+// fill layer, shown while the map is still and while it moves without
+// combining; or a line layer, 'vector' while still, and its 'hybrid' copy
+// while moving without combining. Menu previews (still: true) never move.
+function lineOrFillLayers(options, isLine, combined, still = false) {
+  if (still) {
+    return [
+      new VectorTileLayer({
+        ...options,
+        renderMode: isLine ? 'vector' : 'hybrid',
+      }),
+    ]
+  }
+  if (!isLine) {
+    return [
+      new MotionVectorTileLayer({
+        ...options,
+        renderMode: 'hybrid',
+        drawWhen: (moving) => (moving && combined() ? null : 'show'),
+      }),
+    ]
+  }
+  return [
+    new MotionVectorTileLayer({
+      ...options,
+      renderMode: 'vector',
+      drawWhen: (moving) => (moving ? null : 'show'),
+    }),
+    new MotionVectorTileLayer({
+      ...options,
+      ...MOVING_OPTIONS,
+      drawWhen: (moving) => {
+        if (combined()) return null
+        return moving ? 'show' : 'prepare'
+      },
+    }),
+  ]
+}
+
+// The layer drawing, while the map moves and combined() holds, the
+// features of layers (the still ones, sharing one source, bottom to top)
+// with their styles, where those layers are visible at the resolution.
+// zIndex: that of the bottom layer.
+function combinedLayer(layers, options, combined) {
+  // Copies of the layers' styles with zIndex set to the layer's position.
+  const copies = new WeakMap()
+  const placed = (style, i) => {
+    let byIndex = copies.get(style)
+    if (!byIndex) copies.set(style, (byIndex = new Map()))
+    if (!byIndex.has(i)) {
+      const copy = style.clone()
+      copy.setZIndex(i)
+      byIndex.set(i, copy)
+    }
+    return byIndex.get(i)
+  }
+  const styleFunctions = layers.map((l) => l.getStyleFunction())
+  return new MotionVectorTileLayer({
+    ...options,
+    ...MOVING_OPTIONS,
+    source: layers[0].getSource(),
+    extent: layers[0].getExtent(),
+    zIndex: layers[0].getZIndex(),
+    style: (feature, resolution) => {
+      const out = []
+      layers.forEach((l, i) => {
+        if (
+          !l.getVisible() ||
+          resolution >= l.getMaxResolution() ||
+          resolution < l.getMinResolution()
+        )
+          return
+        const style = styleFunctions[i](feature, resolution)
+        if (!style) return
+        for (const st of Array.isArray(style) ? style : [style]) {
+          out.push(placed(st, i))
+        }
+      })
+      return out
+    },
+    drawWhen: (moving) => {
+      if (!combined()) return null
+      return moving ? 'show' : 'prepare'
+    },
+  })
+}
+
 const PALETTES = {
   Base: {
     land: '#ffffff',
@@ -417,23 +554,29 @@ export function createGeometLayers({
     crs,
     tileGrid,
   )
+  // Fills stay 'hybrid': 'vector' clips each tile at its edge, and at
+  // fractional zooms the background shows through 1 px seams between
+  // tiles. While the map moves, each source's layers are combined into one
+  // (see combinedLayer), except with a province in focus: lakes and rivers
+  // are then clipped to it (see provinceMask.js), which a layer drawing
+  // everything could not be.
+  const combined = () => !options.focus
   const layer = (role, layerSource, layerExtent, style, z, extra = {}) =>
-    new VectorTileLayer({
-      source: layerSource,
-      style,
-      extent: layerExtent,
-      layerName,
-      geometTiles: true,
-      geometRole: role,
-      zIndex: zIndex + z,
-      // Lines are drawn as vectors at the current resolution: 'hybrid' (the
-      // default) draws them into tile images, which are scaled and blurry
-      // at zoom levels between the tile grid's. Fills stay 'hybrid':
-      // 'vector' clips each tile at its edge, and at fractional zooms the
-      // background shows through 1 px seams between tiles.
-      renderMode: LINE_ROLES.has(role) ? 'vector' : 'hybrid',
-      ...extra,
-    })
+    lineOrFillLayers(
+      {
+        source: layerSource,
+        style,
+        extent: layerExtent,
+        layerName,
+        geometTiles: true,
+        geometRole: role,
+        zIndex: zIndex + z,
+        ...extra,
+      },
+      LINE_ROLES.has(role),
+      combined,
+      forPreview,
+    )
   const sub = (role, mvtLayer, style, z, extra) =>
     layer(
       role,
@@ -452,30 +595,49 @@ export function createGeometLayers({
     // Borders under the GeoMet fills, which cover them where the two
     // sources overlap (e.g. along the USA-Mexico border).
     layers.push(
-      layer('world', worldSource, world.extent, worldFillStyle, -0.5),
-      layer('worldBorders', worldSource, world.extent, worldBorderStyle, -0.45),
+      ...layer('world', worldSource, world.extent, worldFillStyle, -0.5),
+      ...layer(
+        'worldBorders',
+        worldSource,
+        world.extent,
+        worldBorderStyle,
+        -0.45,
+      ),
     )
   }
   // Polygons first, then lines: lake outlines, rivers, roads, and the
   // province/state borders on top so lakes never cover them.
   layers.push(
-    sub('admin', 'admin', adminFillStyle, 0),
-    sub('lakes', 'water', () => s().water, 0.1),
+    ...sub('admin', 'admin', adminFillStyle, 0),
+    ...sub('lakes', 'water', () => s().water, 0.1),
   )
   if (!forPreview) {
     layers.push(
       // Rivers are only in the tiles from riversMinZoom on (by importance
       // after that); maxResolution keeps the layer out of the render loop
       // before then.
-      sub('rivers', 'rivers', () => s().river, 0.2, {
+      ...sub('rivers', 'rivers', () => s().river, 0.2, {
         maxResolution:
           tileGrid.getResolution(GRIDS[crs].riversMinZoom) * Math.SQRT2,
       }),
-      sub('roads', 'roads', roadStyle, 0.3),
+      ...sub('roads', 'roads', roadStyle, 0.3),
     )
   }
-  layers.push(sub('borders', 'admin', borderStyle, 0.4))
+  layers.push(...sub('borders', 'admin', borderStyle, 0.4))
   applyVisibility(layers, options)
+  if (!forPreview) {
+    // One combined layer per source, of the layers shown while still.
+    const still = layers.filter((l) => !l.get('whileMoving'))
+    for (const s of new Set(still.map((l) => l.getSource()))) {
+      layers.push(
+        combinedLayer(
+          still.filter((l) => l.getSource() === s),
+          { layerName, geometTiles: true, geometRole: 'combined' },
+          combined,
+        ),
+      )
+    }
+  }
   return layers
 }
 
@@ -508,10 +670,12 @@ export function refreshGeometLayers(map, options) {
 //   getOnlyCanada: returns true to draw only the Canadian provinces and
 //             territories (with "Outside Canada: Hidden"); also read at
 //             render time
+//   forPreview: menu thumbnail, never moving
 // Each style gets its own layers, so every halo is under every line: within
 // a layer, the shared sources let the renderer batch strokes, and a halo
-// would cover neighbouring lines. The roles differ from the basemap's so
-// map details never hide them.
+// would cover neighbouring lines (the combined layers drawn while the map
+// moves order them by zIndex instead). The roles differ from the
+// basemap's so map details never hide them.
 export function createGeometBoundaryLayers({
   crs,
   layerName,
@@ -519,6 +683,7 @@ export function createGeometBoundaryLayers({
   world,
   getStyle,
   getOnlyCanada = () => false,
+  forPreview = false,
 }) {
   const { extent, tileGrid } = gridFor(crs)
   const geometSource = sharedSource(
@@ -529,8 +694,10 @@ export function createGeometBoundaryLayers({
   const worldSource = world?.url
     ? sharedSource(world.url, crs, world.tileGrid)
     : null
-  const layer = (role, source, layerExtent, styleFn, z) =>
-    new VectorTileLayer({
+  // Lines only, 'vector' while the map is still; while it moves, one
+  // combined 'hybrid' layer per source instead (see combinedLayer).
+  const layer = (role, source, layerExtent, styleFn, z) => [
+    new MotionVectorTileLayer({
       source,
       style: styleFn,
       extent: layerExtent,
@@ -538,14 +705,15 @@ export function createGeometBoundaryLayers({
       geometTiles: true,
       geometRole: role,
       zIndex: zIndex + z,
-      // Lines only; see createGeometLayers.
       renderMode: 'vector',
-    })
+      drawWhen: (moving) => (moving ? null : 'show'),
+    }),
+  ]
   const layers = []
   getStyle().forEach((_, i) => {
     if (worldSource) {
       layers.push(
-        layer(
+        ...layer(
           'boundariesWorld',
           worldSource,
           world.extent,
@@ -558,7 +726,7 @@ export function createGeometBoundaryLayers({
       )
     }
     layers.push(
-      layer(
+      ...layer(
         'boundaries',
         geometSource,
         extent,
@@ -571,5 +739,16 @@ export function createGeometBoundaryLayers({
       ),
     )
   })
+  // Menu previews never move.
+  const sources = forPreview ? [] : new Set(layers.map((l) => l.getSource()))
+  for (const source of sources) {
+    layers.push(
+      combinedLayer(
+        layers.filter((l) => l.getSource() === source),
+        { layerName, geometTiles: true, geometRole: 'boundariesCombined' },
+        () => true,
+      ),
+    )
+  }
   return layers
 }

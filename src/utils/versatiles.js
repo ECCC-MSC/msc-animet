@@ -16,7 +16,10 @@
 // https://docs.versatiles.org/guides/use_tiles_versatiles_org.html):
 // attribution is required, requests are rate-limited per IP, and heavy use
 // should go through a CDN or a self-hosted server. VITE_VERSATILES_URL
-// points elsewhere, e.g. a self-hosted `versatiles serve`.
+// points elsewhere, e.g. a self-hosted `versatiles serve`;
+// VITE_VERSATILES_PMTILES or VITE_VERSATILES_VECTOR_URL take the vector
+// tiles from elsewhere still, e.g. PMTiles archives on static storage or a
+// Worker serving them (see versatilesRender.js).
 
 import TileLayer from 'ol/layer/Tile.js'
 import TileState from 'ol/TileState.js'
@@ -28,6 +31,7 @@ import {
   renderTile,
   STYLES,
   TILE_SIZE,
+  TILESETS,
   versatilesTileUrl as tileUrl,
 } from '@/utils/versatilesRender.js'
 
@@ -96,7 +100,6 @@ export function versatilesTileUrl(path, z, x, y) {
 // Workers drawing tiles; null where they cannot (no OffscreenCanvas) or
 // failed to start, in which case tiles are drawn on the page.
 let workers
-const pending = new Map()
 let nextId = 0
 function tileWorkers() {
   if (workers !== undefined) return workers
@@ -105,20 +108,23 @@ function tileWorkers() {
     return workers
   try {
     const count = Math.min(
-      4,
-      Math.max(1, (navigator.hardwareConcurrency || 2) - 1),
+      6,
+      Math.max(1, (navigator.hardwareConcurrency || 2) - 2),
     )
     workers = Array.from({ length: count }, () => {
       const worker = new Worker(
         new URL('./versatilesWorker.js', import.meta.url),
         { type: 'module' },
       )
+      worker.pending = new Map()
       worker.onmessage = ({ data }) => {
-        const request = pending.get(data.id)
-        pending.delete(data.id)
-        if (!request) return
-        if (data.error) request.reject(new Error(data.error))
-        else request.resolve(data.bitmap)
+        const request = worker.pending.get(data.id)
+        worker.pending.delete(data.id)
+        if (request) {
+          if (data.error) request.reject(new Error(data.error))
+          else request.resolve(data.bitmap)
+        }
+        dispatch()
       }
       return worker
     })
@@ -129,19 +135,68 @@ function tileWorkers() {
   return workers
 }
 
-// Draws tile z/x/y with the named style; resolves to a canvas.
-async function drawTile(style, z, x, y) {
+// Tiles waiting for a worker. Downloading a tile takes much longer than
+// drawing it, so the workers handle up to MAX_ACTIVE tiles in all at a
+// time, whatever their number.
+const MAX_ACTIVE = 24
+// Requests made within this many ms of each other are one batch:
+// OpenLayers asks for a view's tiles together, centre first.
+const BATCH_MS = 100
+const queue = []
+
+// Starts queued tiles on free workers: the latest batch first, so after a
+// zoom or pan the tiles in view are drawn before those requested on the
+// way; in request order within it. A tile OpenLayers no longer wants (no
+// longer loading: released from its cache) is dropped.
+function dispatch() {
+  for (;;) {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (!queue[i].wanted()) {
+        queue[i].reject(new Error('abandoned'))
+        queue.splice(i, 1)
+      }
+    }
+    if (queue.length === 0) return
+    const active = workers.reduce((n, w) => n + w.pending.size, 0)
+    if (active >= MAX_ACTIVE) return
+    const perWorker = Math.ceil(MAX_ACTIVE / workers.length)
+    const free = workers.filter((w) => w.pending.size < perWorker)
+    const newest = queue[queue.length - 1].time
+    const index = queue.findIndex((job) => job.time >= newest - BATCH_MS)
+    const [job] = queue.splice(index, 1)
+    // Past the landcover tiles' last zoom, tiles drawn from one landcover
+    // tile go to the same worker when it is free, which then reuses that
+    // tile once parsed (see renderTile); other tiles to the least busy
+    // worker.
+    const { z, x, y } = job.message
+    const dz = z - TILESETS['versatiles-landcover'].maxZoom
+    const preferred =
+      dz > 0 ? workers[((x >> dz) * 31 + (y >> dz)) % workers.length] : null
+    const worker = free.includes(preferred)
+      ? preferred
+      : free.reduce((a, b) => (b.pending.size < a.pending.size ? b : a))
+    const id = ++nextId
+    worker.pending.set(id, job)
+    worker.postMessage({ id, ...job.message })
+  }
+}
+
+// Draws tile z/x/y with the named style; resolves to a canvas. wanted()
+// tells whether the tile is still needed when its turn comes.
+async function drawTile(style, z, x, y, wanted = () => true) {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = TILE_SIZE
   const pool = tileWorkers()
   if (!pool) return renderTile(VERSATILES_URL, style, z, x, y, canvas)
-  // Neighbouring tiles go to the same worker, which then reuses the
-  // parent landcover tiles it has parsed.
-  const worker = pool[((x >> 2) * 31 + (y >> 2)) % pool.length]
   const bitmap = await new Promise((resolve, reject) => {
-    const id = ++nextId
-    pending.set(id, { resolve, reject })
-    worker.postMessage({ id, baseUrl: VERSATILES_URL, style, z, x, y })
+    queue.push({
+      message: { baseUrl: VERSATILES_URL, style, z, x, y },
+      time: performance.now(),
+      wanted,
+      resolve,
+      reject,
+    })
+    dispatch()
   })
   canvas.getContext('2d').drawImage(bitmap, 0, 0)
   bitmap.close()
@@ -153,9 +208,14 @@ async function drawTile(style, z, x, y) {
 const oceanColors = new WeakMap()
 
 // The OSM basemap layer, showing variantName (change it with
-// showOsmVariant).
+// showOsmVariant). The tiles one zoom out are loaded too, so zooming out
+// shows them at once.
 export function osmLayer(variantName = 'Base', options = {}) {
-  const layer = new TileLayer({ source: osmSource(variantName), ...options })
+  const layer = new TileLayer({
+    source: osmSource(variantName),
+    preload: 1,
+    ...options,
+  })
   layer.on('prerender', (event) => {
     const color = oceanColors.get(layer.getSource())
     if (!color) return
@@ -207,9 +267,17 @@ export function osmSource(variantName) {
         tileUrlFunction: ([z, x, y]) => `${z}/${x}/${y}`,
         tileLoadFunction: (tile, key) => {
           const [z, x, y] = key.split('/').map(Number)
-          drawTile(variant.style, z, x, y)
+          drawTile(
+            variant.style,
+            z,
+            x,
+            y,
+            () => tile.getState() === TileState.LOADING,
+          )
             .then((canvas) => tile.setImage(canvas))
             .catch((error) => {
+              // Released by OpenLayers while queued: nothing to report.
+              if (tile.getState() !== TileState.LOADING) return
               console.warn(`VersaTiles tile ${key}:`, error)
               tile.setState(TileState.ERROR)
             })
